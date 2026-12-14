@@ -87,16 +87,34 @@ class Generator:
         self.rng = np.random.default_rng(cfg["seed"])
         p = cfg["period"]
         self.start, self.end = d(p["start_date"]), d(p["end_date"])
-        self.days = [self.start + dt.timedelta(i) for i in range((self.end - self.start).days + 1)]
-        self.n_days = len(self.days)
-        self.n_weeks = (self.n_days + 6) // 7
+        if self.end < self.start:
+            raise ValueError("period.end_date раньше period.start_date")
+        self.n_days = (self.end - self.start).days + 1
+        self.days = [self.start + dt.timedelta(days=i) for i in range(self.n_days)]
+        # SQL-панель маркирует неделю понедельником, даже если наблюдение началось позже.
+        self.first_monday = self.start - dt.timedelta(days=self.start.weekday())
+        self.n_weeks = self.week_idx(self.end) + 1
+        self.weeks = [[] for _ in range(self.n_weeks)]
+        for day in self.days:
+            self.weeks[self.week_idx(day)].append(day)
         self.holidays = set()
         for a, b in p["holidays"]:
             x = d(a)
             while x <= d(b):
                 self.holidays.add(x)
                 x += dt.timedelta(1)
+        self.working_saturdays = {d(x) for x in p.get("working_saturdays", [])}
+        self.survey_days = [
+            [day for day in days if day.weekday() < 5 and day not in self.holidays]
+            for days in self.weeks
+        ]
         self._build_calendar_effects()
+
+    def week_idx(self, day: dt.date) -> int:
+        return (day - self.first_monday).days // 7
+
+    def monday(self, w: int) -> dt.date:
+        return self.first_monday + dt.timedelta(weeks=w)
 
     def day_idx(self, day: dt.date) -> int:
         return (day - self.start).days
@@ -133,10 +151,9 @@ class Generator:
         if enabled(dq):
             self.outage = rng.random(n) < dq["outage_day_prob"]
         # недельные средние
-        self.w_stress = np.array(
-            [self.s_stress[7 * w : 7 * w + 7].mean() for w in range(self.n_weeks)]
-        )
-        self.w_flu = np.array([self.flu[7 * w : 7 * w + 7].mean() for w in range(self.n_weeks)])
+        slices = [slice(self.day_idx(days[0]), self.day_idx(days[-1]) + 1) for days in self.weeks]
+        self.w_stress = np.array([self.s_stress[part].mean() for part in slices])
+        self.w_flu = np.array([self.flu[part].mean() for part in slices])
 
     # ---------------------------------------------------------------- dictionaries
     def build_dictionaries(self):
@@ -194,6 +211,8 @@ class Generator:
                         active[w : w + ln] = True
                         w += ln
                     w += 1
+            if ss and ss.get("teaching_weeks_only"):
+                active &= np.array([bool(days) for days in self.survey_days])
             self.shock[sid] = dict(
                 active=active,
                 ev=np.where(active, ss["events_mult"] if on else 1, 1.0),
@@ -217,9 +236,15 @@ class Generator:
         )
         rng.shuffle(profiles)
         holiday_weeks = sorted(
-            {self.day_idx(h) // 7 for h in self.holidays if self.start <= h <= self.end}
+            {self.week_idx(h) for h in self.holidays if self.start <= h <= self.end}
         )
         weeks = np.arange(nW)
+        # В длинном сценарии выбираем старт среди учебных недель, сохраняя
+        # календарный индекс в _gen_teacher_truth и календарные лаги модели.
+        onset_weeks = None
+        if bd.get("teaching_weeks_only"):
+            lo, hi = bd["onset_week_range"]
+            onset_weeks = [w for w, days in enumerate(self.survey_days) if days and lo <= w <= hi]
         ex = g["behavior_expression"]
         ad = cfg["activity"]
         self.teachers = []
@@ -284,12 +309,13 @@ class Generator:
                 t["expression"] = float(
                     np.clip(rng.normal(ex["mean"], ex["sd"]), ex["min"], ex["max"])
                 )
-                rr = (
-                    bd["initial_onset_week_range"]
-                    if rng.random() < bd["initial_share"]
-                    else bd["onset_week_range"]
-                )
-                t["onset"] = int(rng.integers(rr[0], rr[1] + 1))
+                initial = rng.random() < bd["initial_share"]
+                if not initial and onset_weeks is not None:
+                    # Если весь интервал выпал на каникулы, начало за горизонтом.
+                    t["onset"] = int(rng.choice(onset_weeks)) if onset_weeks else nW
+                else:
+                    lo, hi = bd["initial_onset_week_range" if initial else "onset_week_range"]
+                    t["onset"] = int(rng.integers(lo, hi + 1))
                 t["ramp"] = int(
                     rng.integers(bd["ramp_weeks_range"][0], bd["ramp_weeks_range"][1] + 1)
                 )
@@ -327,7 +353,7 @@ class Generator:
         ch = cfg.get("churn")
         t["hire_week"], t["quit_week"] = 0, None
         if enabled(ch):
-            if rng.random() < ch["late_hire_share"]:
+            if nW > 4 and rng.random() < ch["late_hire_share"]:
                 t["hire_week"] = int(rng.integers(4, max(5, nW - 8)))
             for w in range(t["hire_week"] + 1, nW):
                 lat = min(max(t["latent"][w], 0), 3) / 3
@@ -356,17 +382,20 @@ class Generator:
                     * self.w_flu[w]
                 )
                 if rng.random() < p:
-                    a = self.start + dt.timedelta(7 * w + int(rng.integers(0, 5)))
+                    weekdays = [day for day in self.weeks[w] if day.weekday() < 5]
+                    if not weekdays:
+                        w += 1
+                        continue
+                    a = weekdays[int(rng.integers(len(weekdays)))]
                     ln = int(rng.integers(ab["sick_days"][0], ab["sick_days"][1] + 1))
                     b = min(a + dt.timedelta(ln - 1), self.end)
-                    if a <= self.end:
-                        t["absences"].append((a, b))
-                        x = a
-                        while x <= b:
-                            t["sick"].add(x)
-                            x += dt.timedelta(1)
-                        w = self.day_idx(b) // 7 + 1
-                        continue
+                    t["absences"].append((a, b))
+                    x = a
+                    while x <= b:
+                        t["sick"].add(x)
+                        x += dt.timedelta(1)
+                    w = self.week_idx(b) + 1
+                    continue
             w += 1
 
     def _templates(self, t):
@@ -375,7 +404,7 @@ class Generator:
         n_wd = 6 if t["six_day"] else 5
         bounds = (
             [self.start]
-            + sorted(d(x) for x in tt.get("rebuild_dates", []))
+            + sorted({d(x) for x in tt.get("rebuild_dates", []) if self.start < d(x) <= self.end})
             + [self.end + dt.timedelta(1)]
         )
         t["templates"] = []
@@ -404,6 +433,18 @@ class Generator:
             t["templates"].append(
                 (a, b, [(pos[k][0], pos[k][1], int(c)) for k, c in zip(idx, cls)])
             )
+
+    @staticmethod
+    def _lessons(t, monday):
+        """При смене расписания посреди недели у каждого урока свой шаблон."""
+        sunday = monday + dt.timedelta(days=6)
+        for start, stop, template in t["templates"]:
+            if start > sunday or stop <= monday:
+                continue
+            for weekday, slot, class_id in template:
+                day = monday + dt.timedelta(days=weekday)
+                if start <= day < stop:
+                    yield day, slot, class_id
 
     # ---------------------------------------------------------------- multipliers
     def mults(self, t, w):
@@ -500,25 +541,25 @@ class Generator:
             if not t["employed"][w]:
                 continue
             m = self.mults(t, w)
-            week_days = [self.start + dt.timedelta(7 * w + k) for k in range(7)]
-            week_days = [x for x in week_days if x <= self.end]
+            week_days = self.weeks[w]
             workdays = [
                 x
                 for x in week_days
-                if x.weekday() < n_wd and x not in self.holidays and x not in t["sick"]
+                if (x.weekday() < n_wd or x in self.working_saturdays)
+                and x not in self.holidays and x not in t["sick"]
             ]
             wi = [self.day_idx(x) for x in week_days]
             s_ev_w = float(np.mean(self.s_ev[wi])) * shock["ev"][w]
             lesson_ends = {x: [] for x in week_days}
             busy = {x: set() for x in workdays}
             # ---- уроки по шаблону
-            tpl = next(
-                lst
-                for a, b, lst in t["templates"]
-                if a <= week_days[0] < b or a <= week_days[-1] < b
-            )
-            for wd, slot, cl in tpl:
-                day = self.start + dt.timedelta(7 * w + wd)
+            monday = self.monday(w)
+            lessons = list(self._lessons(t, monday))
+            saturday = monday + dt.timedelta(days=5)
+            if n_wd == 5 and saturday in busy and saturday in self.working_saturdays:
+                # На пятидневке переносим на рабочую субботу шаблон понедельника.
+                lessons += [(saturday, slot, cl) for day, slot, cl in lessons if day == monday]
+            for day, slot, cl in lessons:
                 if day not in busy or rng.random() < tt["cancel_prob"]:
                     continue
                 st = t0 + slot * (les_dur + brk)
@@ -603,7 +644,7 @@ class Generator:
                 di = self.day_idx(day)
                 if self.outage[di]:
                     continue
-                is_work = day.weekday() < n_wd
+                is_work = day.weekday() < n_wd or day in self.working_saturdays
                 base = 1.0 if is_work else ad["weekend_mult"]
                 if day in self.holidays:
                     base *= cfg["period"]["holiday_activity_mult"]
@@ -688,7 +729,7 @@ class Generator:
         rows = []
 
         def measure(t, day):
-            w = self.day_idx(day) // 7
+            w = self.week_idx(day)
             return lvl2type[
                 int(np.clip(np.round(t["latent"][w] + rng.normal(0, sv["noise_sd"])), 0, max_lvl))
             ]
@@ -709,25 +750,34 @@ class Generator:
                         or rng.random() >= sv["weekly_prob"] * p_resp(t, w, 0) / sv["response_rate"]
                     ):
                         continue
-                    cand = [self.start + dt.timedelta(7 * w + k) for k in range(5)]
-                    cand = [x for x in cand if x <= self.end]
+                    cand = self.survey_days[w]
                     if cand:
                         day = cand[int(rng.integers(len(cand)))]
                         rows.append((t["user_id"], day.isoformat(), measure(t, day)))
             return rows
 
         waves = list(range(sv["wave_first_week"], self.n_weeks, sv["wave_every_weeks"]))
-        for k, w0 in enumerate(waves):
+        sent_waves = 0
+        previous_year = None
+        reset_month = sv.get("reset_fatigue_month")
+        for w0 in waves:
             window = [
-                self.start + dt.timedelta(7 * w0 + j) for j in range(7 * sv["wave_window_weeks"])
-            ]
-            window = [
-                x for x in window if x <= self.end and x.weekday() < 5 and x not in self.holidays
+                day
+                for days in self.survey_days[w0 : w0 + sv["wave_window_weeks"]]
+                for day in days
             ]
             if not window:
                 continue
+            # Пропущенная из-за каникул волна не утомляет респондентов.
+            if reset_month:
+                school_year = window[0].year - int(window[0].month < reset_month)
+                if school_year != previous_year:
+                    sent_waves = 0
+                    previous_year = school_year
+            k = sent_waves
+            sent_waves += 1
             for t in self.teachers:
-                cand = [x for x in window if t["employed"][self.day_idx(x) // 7]]
+                cand = [x for x in window if t["employed"][self.week_idx(x)]]
                 if not cand or rng.random() >= p_resp(t, w0, k):
                     continue
                 n_ans = 2 if rng.random() < sv["duplicate_prob"] else 1
@@ -744,26 +794,6 @@ class Generator:
         print(
             f"Учителей: {len(self.teachers)}, школ: {len(self.schools)}, классов: {len(self.classes)}, недель: {self.n_weeks}"
         )
-        sched, act = [], []
-        for t in self.teachers:
-            self.gen_teacher(t, sched, act)
-        sched.sort(key=lambda r: (r[0], r[3]))
-        act.sort(key=lambda r: (r[0], r[5]))
-        sched = [(i + 1,) + r for i, r in enumerate(sched)]
-        act = [(i + 1,) + r for i, r in enumerate(act)]
-        surv = sorted(self.gen_surveys(), key=lambda r: (r[0], r[1]))
-        surv = [(i + 1,) + r for i, r in enumerate(surv)]
-        absn = [
-            (t["user_id"], a.isoformat(), b.isoformat(), "Больничный")
-            for t in self.teachers
-            for a, b in t["absences"]
-        ]
-        absn = [(i + 1,) + r for i, r in enumerate(absn)]
-        print(
-            f"  user_act_schedule: {len(sched):,}\n  user_activity_log: {len(act):,}\n"
-            f"  survey_act:        {len(surv):,}\n  user_absence:      {len(absn):,}"
-        )
-
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.exists():
             out_path.unlink()
@@ -778,8 +808,8 @@ class Generator:
         ins("teacher_staffing", [
             (
                 t["user_id"], t["school_id"], t["stavka"],
-                (self.start + dt.timedelta(weeks=t["hire_week"])).isoformat(),
-                (self.start + dt.timedelta(weeks=t["quit_week"])).isoformat()
+                max(self.start, self.monday(t["hire_week"])).isoformat(),
+                self.monday(t["quit_week"]).isoformat()
                 if t["quit_week"] is not None else None,
             )
             for t in self.teachers
@@ -790,8 +820,30 @@ class Generator:
             "burnout_type_dic",
             [(x["type"], x["level"]) for x in self.cfg["survey"]["burnout_types"]],
         )
-        ins("user_act_schedule", sched)
-        ins("user_activity_log", act)
+        # Записываем по одному педагогу, чтобы не держать в памяти годы логов.
+        n_sched = n_act = 0
+        for t in self.teachers:
+            sched, act = [], []
+            self.gen_teacher(t, sched, act)
+            sched.sort(key=lambda r: r[3])
+            act.sort(key=lambda r: r[5])
+            ins("user_act_schedule", [(n_sched + i, *row) for i, row in enumerate(sched, 1)])
+            ins("user_activity_log", [(n_act + i, *row) for i, row in enumerate(act, 1)])
+            n_sched += len(sched)
+            n_act += len(act)
+        surv = sorted(self.gen_surveys(), key=lambda r: (r[0], r[1]))
+        surv = [(i + 1,) + r for i, r in enumerate(surv)]
+        absn = [
+            (t["user_id"], a.isoformat(), b.isoformat(), "Больничный")
+            for t in self.teachers
+            for a, b in t["absences"]
+        ]
+        absn = [(i + 1,) + r for i, r in enumerate(absn)]
+        print(
+            f"  user_act_schedule: {n_sched:,}\n  user_activity_log: {n_act:,}\n"
+            f"  survey_act:        {len(surv):,}\n  user_absence:      {len(absn):,}"
+        )
+
         ins("survey_act", surv)
         ins("user_absence", absn)
         if self.cfg["output"].get("write_truth_table", True):
@@ -822,7 +874,7 @@ class Generator:
                 [
                     (
                         t["user_id"],
-                        (self.start + dt.timedelta(7 * w)).isoformat(),
+                        self.monday(w).isoformat(),
                         round(float(t["latent"][w]), 3),
                         round(float(t["burn"][w]), 3),
                         round(float(t["over"][w]), 3),
