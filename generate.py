@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from behavior import apply_effects, plan_episodes
 from names import STREETS, make_name
 
 ROOT = Path(__file__).resolve().parent
@@ -453,7 +454,13 @@ class Generator:
         idg = t["w_d"] * t["expression"] * t["bnorm"][w]
         ic = t["expression"] * t["bnorm"][w]
         hhl = t["profile"] == "healthy_high_load"
-        return dict(
+        ep = t.get("episode")
+        # Для эпизода с известной точкой отсчёта заменяем общий опережающий
+        # множитель индивидуальными лагами. Старый профиль действует с недели 0.
+        if ep and ep.kind == "survey" and w < ep.anchor:
+            io = idg = ic = 0.0
+        m = dict(
+            clubs=1.0, optional=1.0, delay=0, routine=0, autopilot=0, weekend=1.0,
             events=(1 + (ld["overload_events_mult"] - 1) * io)
             * (1 + (ld["disengaged_events_mult"] - 1) * idg)
             * (ld["healthy_high_load_mult"] if hhl else 1),
@@ -474,6 +481,10 @@ class Generator:
                 )
             ),
         )
+
+        if ep:
+            apply_effects(m, ep, w, self.cfg["behavior"])
+        return m
 
     # ---------------------------------------------------------------- schedule + activity for one teacher
     def gen_teacher(self, t, sched_rows, act_rows):
@@ -506,6 +517,11 @@ class Generator:
         bg_types = ad["types"]
         bg_p = np.array([x["prob"] for x in bg_types], float)
         bg_p /= bg_p.sum()
+        core = np.array([x["name"] in ("homework_check", "lesson_plan") for x in bg_types])
+        core_p = bg_p * core
+        core_p = core_p / core_p.sum() if core_p.sum() else bg_p
+        independent_clubs = enabled(cfg.get("behavior"))
+        club_rng = np.random.default_rng([cfg["seed"], t["user_id"], 832])
         day_hours = np.arange(7, 19)
         day_w = np.array([1, 2, 2, 2, 2, 2, 2, 3, 4, 4, 3, 2], float)
         day_w /= day_w.sum()
@@ -517,10 +533,13 @@ class Generator:
         miss_p = dq.get("schedule_missing_prob", 0)
         dup_p = dq.get("activity_duplicate_prob", 0)
 
-        def add_sched(day, st, en, eid, cl, parts):
-            if rng.random() < miss_p:
-                return
+        t["observations"] = []
+
+        def add_sched(day, st, en, eid, cl, parts, *, cancelled=False):
+            if rng.random() < miss_p or cancelled:
+                return False
             sched_rows.append((t["user_id"], sid, eid, fmt(day, st), fmt(day, en), cl, parts))
+            return True
 
         def add_act(day, minute, tp, k, chars, desc):
             row = (t["user_id"], tp, k, chars, desc, fmt(day, minute, int(rng.integers(0, 60))))
@@ -541,6 +560,11 @@ class Generator:
             if not t["employed"][w]:
                 continue
             m = self.mults(t, w)
+            delays = []
+            substitutions = 0
+            concentration = 1 - (1 - m["routine"]) ** 2
+            type_p = (1 - concentration) * bg_p + concentration * core_p
+            auto = m["autopilot"]
             week_days = self.weeks[w]
             workdays = [
                 x
@@ -588,7 +612,8 @@ class Generator:
                     cl = int(rng.choice(other_classes))
                     st = t0 + slot * (les_dur + brk)
                     parts = int(rng.binomial(self.class_size[cl], t["attendance"]) * m["parts"])
-                    add_sched(day, st, st + les_dur, lesson_eid, cl, parts)
+                    if add_sched(day, st, st + les_dur, lesson_eid, cl, parts):
+                        substitutions += 1
                     busy[day].add(slot)
                     lesson_ends[day].append((st + les_dur, cl))
                 # ---- внеурочные мероприятия
@@ -599,12 +624,12 @@ class Generator:
                 }
                 fixed_used = set()
                 for e in extra:
-                    rate = (
-                        e["rate"]
-                        * frac
-                        * (m["events"] if e["overload_sensitive"] else 1.0)
-                        * s_ev_w
-                    )
+                    factor = m["events"] if e["overload_sensitive"] else 1.0
+                    if independent_clubs and e["name"] == "Кружок":
+                        factor = 1.0  # сначала планируем, затем отдельно моделируем отказ
+                    elif e["name"] in ("Подготовка к олимпиаде", "Экскурсия"):
+                        factor *= m["optional"]
+                    rate = e["rate"] * frac * factor * s_ev_w
                     for _ in range(int(rng.poisson(rate))):
                         day = workdays[int(rng.integers(len(workdays)))]
                         dur = int(rng.integers(e["duration"][0], e["duration"][1] + 1))
@@ -635,8 +660,15 @@ class Generator:
                                 if (e.get("homeroom") and t["homeroom"])
                                 else int(rng.choice(t["classes"]))
                             )
-                        add_sched(day, st, en, self.event_id[e["name"]], cl, parts)
+                        # Пропуск записи и отказ независимы. Не сдвигаем поток
+                        # случайных чисел остальных мероприятий при отключении отказа.
+                        cancelled = (
+                            independent_clubs and e["name"] == "Кружок"
+                            and club_rng.random() >= m["clubs"]
+                        )
+                        add_sched(day, st, en, self.event_id[e["name"]], cl, parts, cancelled=cancelled)
 
+            t["observations"].append((monday.isoformat(), substitutions, delays))
             # ---- активность
             if rng.random() < gap_p:
                 continue
@@ -645,7 +677,7 @@ class Generator:
                 if self.outage[di]:
                     continue
                 is_work = day.weekday() < n_wd or day in self.working_saturdays
-                base = 1.0 if is_work else ad["weekend_mult"]
+                base = 1.0 if is_work else ad["weekend_mult"] * m["weekend"]
                 if day in self.holidays:
                     base *= cfg["period"]["holiday_activity_mult"]
                 if day in t["sick"]:
@@ -655,7 +687,7 @@ class Generator:
                     * self.s_act[di]
                     * shock["act"][w]
                     * m["actions"]
-                    * rng.lognormal(0, ad["day_noise_sigma"])
+                    * rng.lognormal(0, ad["day_noise_sigma"] * (1 - auto))
                 )
                 # действия после уроков
                 for end, cl in lesson_ends.get(day, []):
@@ -673,7 +705,11 @@ class Generator:
                                     al["delay_min_lognormal"]["mu"],
                                     al["delay_min_lognormal"]["sigma"],
                                 )
+                            if tp == "journal_grades" and m["delay"]:
+                                minute = min(DAY_MIN - 1, max(minute, end) + m["delay"])
                             if minute < DAY_MIN:
+                                if tp == "journal_grades":
+                                    delays.append(int(minute) - end)
                                 add_act(
                                     day,
                                     minute,
@@ -684,6 +720,8 @@ class Generator:
                                 )
                 # фоновые действия сессиями
                 n = int(rng.poisson(t["bg_actions"] * day_mult))
+                if auto:
+                    n = round(n * (1 - auto) + auto * t["bg_actions"] * day_mult)
                 if n == 0:
                     continue
                 k = int(
@@ -697,11 +735,14 @@ class Generator:
                     rng.choice(eve_hours, size=k, p=eve_w),
                     rng.choice(day_hours, size=k, p=day_w),
                 ) * 60 + rng.integers(0, 60, size=k)
+                if auto:
+                    usual = np.where(eve, 20 * 60, 16 * 60)
+                    centers = (1 - auto) * centers + auto * usual
                 sess = rng.integers(0, k, size=n)
                 minutes = np.clip(
-                    centers[sess] + rng.normal(0, ad["session_spread_min"], size=n), 0, DAY_MIN - 1
+                    centers[sess] + rng.normal(0, ad["session_spread_min"] * (1 - auto), size=n), 0, DAY_MIN - 1
                 )
-                types = rng.choice(len(bg_types), size=n, p=bg_p)
+                types = rng.choice(len(bg_types), size=n, p=type_p)
                 for j in range(n):
                     tp = bg_types[types[j]]
                     if tp["is_msg"]:
@@ -721,8 +762,8 @@ class Generator:
                     )
 
     # ---------------------------------------------------------------- surveys
-    def gen_surveys(self):
-        cfg, rng = self.cfg, self.rng
+    def gen_surveys(self, rng=None):
+        cfg, rng = self.cfg, self.rng if rng is None else rng
         sv = cfg["survey"]
         lvl2type = {x["level"]: x["type"] for x in sv["burnout_types"]}
         max_lvl = max(lvl2type)
@@ -820,18 +861,36 @@ class Generator:
             "burnout_type_dic",
             [(x["type"], x["level"]) for x in self.cfg["survey"]["burnout_types"]],
         )
+        # Отдельный поток для опросов: коэффициенты эффектов не меняют ответы.
+        surv = None
+        behavior = self.cfg.get("behavior")
+        if enabled(behavior):
+            surv = self.gen_surveys(np.random.default_rng([self.cfg["seed"], 830]))
+            levels = {x["type"]: x["level"] for x in self.cfg["survey"]["burnout_types"]}
+            answers = [(uid, self.week_idx(d(day)), levels[label]) for uid, day, label in surv]
+            open_weeks = {w for w, days in enumerate(self.survey_days) if days}
+            plans = plan_episodes(self.teachers, answers, open_weeks, behavior, self.cfg["seed"])
+            for teacher in self.teachers:
+                teacher["episode"] = plans.get(teacher["user_id"])
         # Записываем по одному педагогу, чтобы не держать в памяти годы логов.
         n_sched = n_act = 0
         for t in self.teachers:
             sched, act = [], []
             self.gen_teacher(t, sched, act)
+            ins("teacher_week_observations", [
+                (t["user_id"], monday, count, len(delays),
+                 sum(delays) / len(delays) if delays else None)
+                for monday, count, delays in t.pop("observations")
+            ])
             sched.sort(key=lambda r: r[3])
             act.sort(key=lambda r: r[5])
             ins("user_act_schedule", [(n_sched + i, *row) for i, row in enumerate(sched, 1)])
             ins("user_activity_log", [(n_act + i, *row) for i, row in enumerate(act, 1)])
             n_sched += len(sched)
             n_act += len(act)
-        surv = sorted(self.gen_surveys(), key=lambda r: (r[0], r[1]))
+        if surv is None:
+            surv = self.gen_surveys()
+        surv = sorted(surv, key=lambda r: (r[0], r[1]))
         surv = [(i + 1,) + r for i, r in enumerate(surv)]
         absn = [
             (t["user_id"], a.isoformat(), b.isoformat(), "Больничный")
@@ -847,6 +906,17 @@ class Generator:
         ins("survey_act", surv)
         ins("user_absence", absn)
         if self.cfg["output"].get("write_truth_table", True):
+            for t in self.teachers:
+                ep = t.get("episode")
+                if ep:
+                    ins("_gen_behavior_truth", [
+                        (t["user_id"], ep.kind, self.monday(ep.anchor).isoformat(), factor,
+                         lead, self.monday(ep.anchor - lead).isoformat(), ep.strength,
+                         ep.autopilot, ep.loss,
+                         self.monday(ep.anomaly).isoformat() if ep.anomaly is not None else None,
+                         ep.spike)
+                        for factor, lead in ep.leads.items()
+                    ])
             ins(
                 "_gen_teacher_truth",
                 [

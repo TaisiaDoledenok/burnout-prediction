@@ -42,7 +42,7 @@ class DashboardReadOnlyTests(unittest.TestCase):
 
         self.assertEqual(response["status"], "200 OK")
         self.assertEqual(data["teacher_count"], 300)
-        self.assertEqual(data["panel_rows"], 42766)
+        self.assertEqual(data["panel_rows"], 42770)
         self.assertNotIn("_gen_teacher_truth", body.decode())
 
     def test_summary_includes_school_count(self):
@@ -63,7 +63,7 @@ class DashboardReadOnlyTests(unittest.TestCase):
         self.assertEqual(data["location_label"], "Свердловская область")
         self.assertEqual(
             [(stage["level"], stage["name"], stage["count"], stage["percent"]) for stage in data["stages"]],
-            [(1, "Напряженность", 60, 20), (2, "Истощение", 33, 11), (3, "Бессилие", 17, 6)],
+            [(1, "Напряженность", 61, 20), (2, "Истощение", 25, 8), (3, "Бессилие", 28, 9)],
         )
         self.assertEqual(len(data["stages"][0]["history"]), len(data["trend_months"]))
         self.assertNotIn("model_accuracy", data)
