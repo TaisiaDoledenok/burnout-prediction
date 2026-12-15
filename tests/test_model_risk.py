@@ -57,6 +57,6 @@ class ModelRiskTests(unittest.TestCase):
         from model_risk import summarize_risk
 
         with closing(sqlite3.connect(DATABASE)) as db:
-            risk = summarize_risk(db, "2025-09-02")
+            risk = summarize_risk(db, "2023-01-01")
         self.assertEqual(risk["status"], "insufficient_activity")
         self.assertIsNone(risk["at_risk_count"])

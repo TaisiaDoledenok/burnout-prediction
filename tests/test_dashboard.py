@@ -42,7 +42,7 @@ class DashboardReadOnlyTests(unittest.TestCase):
 
         self.assertEqual(response["status"], "200 OK")
         self.assertEqual(data["teacher_count"], 300)
-        self.assertEqual(data["panel_rows"], 10761)
+        self.assertEqual(data["panel_rows"], 42770)
         self.assertNotIn("_gen_teacher_truth", body.decode())
 
     def test_summary_includes_school_count(self):
@@ -63,9 +63,9 @@ class DashboardReadOnlyTests(unittest.TestCase):
         self.assertEqual(data["location_label"], "Свердловская область")
         self.assertEqual(
             [(stage["level"], stage["name"], stage["count"], stage["percent"]) for stage in data["stages"]],
-            [(1, "Напряженность", 80, 27), (2, "Истощение", 28, 9), (3, "Бессилие", 20, 7)],
+            [(1, "Напряженность", 61, 20), (2, "Истощение", 25, 8), (3, "Бессилие", 28, 9)],
         )
-        self.assertEqual(len(data["stages"][0]["history"]), 9)
+        self.assertEqual(len(data["stages"][0]["history"]), len(data["trend_months"]))
         self.assertNotIn("model_accuracy", data)
 
     def test_default_generator_config_uses_canonical_burnout_levels(self):
@@ -102,9 +102,9 @@ class DashboardReadOnlyTests(unittest.TestCase):
 
         self.assertEqual(response["status"], "200 OK")
         self.assertEqual(len(data["schools"]), data["school_count"])
-        self.assertEqual(data["trend_months"][0], "2025-09")
+        self.assertEqual(data["trend_months"][0], "2023-01")
         self.assertEqual(data["trend_months"][-1], "2026-05")
-        self.assertEqual(len(data["trend_months"]), 9)
+        self.assertEqual(len(data["trend_months"]), 33)
 
         current_totals = {stage["level"]: 0 for stage in data["stages"]}
         for school in data["schools"]:
@@ -112,7 +112,7 @@ class DashboardReadOnlyTests(unittest.TestCase):
             self.assertEqual(len(school["stages"]), len(data["stages"]))
             for stage in school["stages"]:
                 current_totals[stage["level"]] += stage["count"]
-                self.assertEqual(len(school["monthly_counts"][str(stage["level"])]), 9)
+                self.assertEqual(len(school["monthly_counts"][str(stage["level"])]), len(data["trend_months"]))
 
         self.assertEqual(current_totals, {stage["level"]: stage["count"] for stage in data["stages"]})
         for month_index, stage in enumerate(data["stages"][0]["history"]):
@@ -340,7 +340,15 @@ class DashboardReadOnlyTests(unittest.TestCase):
 
     def test_teacher_dossier_returns_current_stage_and_ordered_weekly_load(self):
         directory_response, directory_body = self.request("/api/teachers")
-        teacher = json.loads(directory_body)["teachers"][0]
+        # У первого в алфавитном списке могут отсутствовать ответы до среза.
+        database = Path(__file__).parent.parent / "data" / "teacher_burnout.db"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+            teacher_id = db.execute(
+                "SELECT MIN(user_id) FROM survey_act WHERE calendar_dt <= ?", ("2026-04-20",)
+            ).fetchone()[0]
+        teacher = next(
+            row for row in json.loads(directory_body)["teachers"] if row["user_id"] == teacher_id
+        )
         response, body = self.request(f"/api/teacher?user_id={teacher['user_id']}")
         dossier = json.loads(body)
 
@@ -398,7 +406,7 @@ class DashboardReadOnlyTests(unittest.TestCase):
 
     def test_dossier_has_no_data_before_first_fact(self):
         database = Path(__file__).parent.parent / "data" / "teacher_burnout.db"
-        app = create_app(database, fact_through="2025-01-01")
+        app = create_app(database, fact_through="2022-12-25")
         _, directory = self.request("/api/teachers", app=app)
         teacher_id = json.loads(directory)["teachers"][0]["user_id"]
         _, body = self.request(f"/api/teacher?user_id={teacher_id}", app=app)

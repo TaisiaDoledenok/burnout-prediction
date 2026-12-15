@@ -1,6 +1,8 @@
 -- Схема БД (SQLite). Порядок создания учитывает внешние ключи.
 PRAGMA foreign_keys = ON;
 
+DROP TABLE IF EXISTS teacher_week_observations;
+DROP TABLE IF EXISTS _gen_behavior_truth;
 DROP VIEW  IF EXISTS teacher_burnout_panel;
 DROP TABLE IF EXISTS user_activity_log;
 DROP TABLE IF EXISTS teacher_staffing;
@@ -123,4 +125,30 @@ CREATE TABLE _gen_teacher_week_truth (
     overload     REAL,         -- интенсивность перегрузки 0..1
     employed     INTEGER,
     PRIMARY KEY (user_id, week_dt)
+);
+
+-- Наблюдаемые события. Задержка измеряется от конца урока до записи оценки.
+CREATE TABLE teacher_week_observations (
+    user_id INTEGER REFERENCES user_dic(user_id),
+    week_dt TEXT,
+    substitution_count INTEGER NOT NULL,
+    journal_count INTEGER NOT NULL,
+    journal_delay_min REAL,
+    PRIMARY KEY (user_id, week_dt)
+);
+
+-- Для аудита сценариев. Содержит будущую информацию, запрещено для обучения.
+CREATE TABLE _gen_behavior_truth (
+    user_id INTEGER REFERENCES user_dic(user_id),
+    kind TEXT,
+    anchor_week TEXT,
+    factor TEXT,
+    lead_weeks INTEGER,
+    start_week TEXT,
+    strength REAL,
+    autopilot INTEGER,
+    loss_of_interest INTEGER,
+    anomaly_week TEXT,
+    anomaly_multiplier REAL,
+    PRIMARY KEY (user_id, factor)
 );

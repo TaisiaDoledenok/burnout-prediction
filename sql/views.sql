@@ -72,3 +72,31 @@ sick AS (
 SELECT p.*, COALESCE(s.sick_days, 0) AS sick_days
 FROM teacher_burnout_panel p
 LEFT JOIN sick s ON s.user_id = p.user_id AND s.week_dt = p.week_dt;
+
+-- Только наблюдаемые данные. Сохраняем исходную схему основной панели и CSV.
+DROP VIEW IF EXISTS teacher_behavior_week;
+CREATE VIEW teacher_behavior_week AS
+WITH activity AS (
+    SELECT user_id, date(activity_dttm, '-6 days', 'weekday 1') AS week_dt,
+           COUNT(*) AS actions,
+           AVG(CAST(strftime('%H', activity_dttm) AS INTEGER) >= 19) AS evening_share,
+           SUM(strftime('%w', activity_dttm) IN ('0', '6')) AS weekend_actions,
+           1.0 * SUM(act_msg_char_cnt) / NULLIF(SUM(act_msg_cnt), 0) AS chars_per_msg,
+           COUNT(DISTINCT activity_type) AS activity_types,
+           AVG(activity_type IN ('lesson_plan', 'homework_check')) AS routine_share
+    FROM user_activity_log GROUP BY 1, 2
+), schedule AS (
+    SELECT user_id, date(dttm_from, '-6 days', 'weekday 1') AS week_dt,
+           SUM((julianday(dttm_to) - julianday(dttm_from)) * 24) AS event_hours,
+           SUM(event_nm = 'Кружок') AS clubs,
+           SUM(event_nm IN ('Экскурсия', 'Подготовка к олимпиаде')) AS optional_events
+    FROM user_act_schedule JOIN event_dic USING (event_id)
+    GROUP BY 1, 2
+)
+SELECT o.user_id, o.week_dt, o.substitution_count, COALESCE(s.event_hours, 0) AS event_hours,
+       a.evening_share, a.weekend_actions, COALESCE(s.clubs, 0) AS clubs, a.chars_per_msg,
+       o.journal_delay_min, o.journal_count, a.activity_types, a.routine_share,
+       COALESCE(s.optional_events, 0) AS optional_events, a.actions
+FROM teacher_week_observations o
+LEFT JOIN activity a USING (user_id, week_dt)
+LEFT JOIN schedule s USING (user_id, week_dt);

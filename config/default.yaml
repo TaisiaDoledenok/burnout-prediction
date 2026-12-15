@@ -19,16 +19,42 @@ scale:
 
 # ---------- Период ----------
 period:
-  start_date: "2025-09-01"         # понедельник
-  end_date:   "2026-05-24"         # воскресенье, включительно
-  holidays:                        # каникулы и праздничные дни: уроков нет
-    - ["2025-10-27", "2025-11-04"]
-    - ["2025-12-29", "2026-01-11"]
-    - ["2026-02-23", "2026-02-23"]
-    - ["2026-03-09", "2026-03-09"]
-    - ["2026-03-23", "2026-03-29"]
-    - ["2026-05-01", "2026-05-04"]
+  start_date: "2023-01-01"
+  end_date: "2026-05-24"          # включительно
+  # Общий календарь по четвертям для синтетических школ. Границы включительные.
+  holidays:
+    - ["2023-01-01", "2023-01-08"]
+    - ["2023-02-23", "2023-02-26"]
+    - ["2023-03-08", "2023-03-08"]
+    - ["2023-03-25", "2023-04-02"]
+    - ["2023-04-29", "2023-05-01"]
+    - ["2023-05-06", "2023-05-09"]
+    - ["2023-05-27", "2023-08-31"]
+    - ["2023-10-28", "2023-11-06"]
+    - ["2023-12-30", "2024-01-08"]
+    - ["2024-02-23", "2024-02-25"]
+    - ["2024-03-08", "2024-03-10"]
+    - ["2024-03-23", "2024-03-31"]
+    - ["2024-04-28", "2024-05-01"]
+    - ["2024-05-09", "2024-05-12"]
+    - ["2024-05-25", "2024-09-01"]
+    - ["2024-10-26", "2024-11-04"]
+    - ["2024-12-29", "2025-01-08"]
+    - ["2025-02-23", "2025-02-23"]
+    - ["2025-03-08", "2025-03-09"]
+    - ["2025-03-22", "2025-03-30"]
+    - ["2025-05-01", "2025-05-04"]
+    - ["2025-05-08", "2025-05-11"]
+    - ["2025-05-24", "2025-08-31"]
+    - ["2025-10-25", "2025-11-04"]
+    - ["2025-12-31", "2026-01-11"]
+    - ["2026-02-21", "2026-02-23"]
+    - ["2026-03-07", "2026-03-09"]
+    - ["2026-03-28", "2026-04-05"]
+    - ["2026-05-01", "2026-05-03"]
     - ["2026-05-09", "2026-05-11"]
+  # Переносы суббот на будни. Во время каникул школа остаётся закрытой.
+  working_saturdays: ["2024-04-27", "2024-11-02", "2024-12-28", "2025-11-01"]
   holiday_activity_mult: 0.25
   work_saturday_share: 0.15        # доля учителей с шестидневкой
 
@@ -46,7 +72,8 @@ groups:
 burnout_dynamics:
   initial_share: 0.35              # доля выгоревших, у которых выгорание началось ещё до начала периода
   initial_onset_week_range: [-30, -2]
-  onset_week_range: [2, 30]        # для остальных — неделя начала роста
+  teaching_weeks_only: true
+  onset_week_range: [2, 175]        # для остальных — неделя начала роста
   ramp_weeks_range: [4, 20]        # сколько недель до пика (S-образная кривая)
   peak_level_range: [1.6, 3.0]
   trajectory_noise_sd: 0.12        # случайное блуждание вокруг тренда (неровная траектория)
@@ -62,14 +89,42 @@ burnout_dynamics:
 seasonality:
   enabled: true
   periods:
-    - {name: "Начало учебного года", from: "2025-09-01", to: "2025-09-14", events_mult: 1.3,  activity_mult: 1.3,  journal_mult: 1.0, stress: 0.20}
-    - {name: "Конец 1 четверти",     from: "2025-10-13", to: "2025-10-26", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
-    - {name: "Конец 2 четверти",     from: "2025-12-08", to: "2025-12-28", events_mult: 1.35, activity_mult: 1.3,  journal_mult: 2.0, stress: 0.35}
-    - {name: "Конец 3 четверти",     from: "2026-03-02", to: "2026-03-22", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
-    - {name: "ВПР",                  from: "2026-04-06", to: "2026-04-26", events_mult: 1.2,  activity_mult: 1.15, journal_mult: 1.3, stress: 0.20}
-    - {name: "Конец года, экзамены", from: "2026-05-05", to: "2026-05-24", events_mult: 1.35, activity_mult: 1.3,  journal_mult: 2.2, stress: 0.40}
+    - {name: "Конец 3 четверти", from: "2023-03-12", to: "2023-03-24", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
+    - {name: "Весенние проверочные работы", from: "2023-04-10", to: "2023-04-26", events_mult: 1.2, activity_mult: 1.15, journal_mult: 1.3, stress: 0.2}
+    - {name: "Конец учебного года", from: "2023-05-12", to: "2023-05-26", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2.2, stress: 0.4}
+    - {name: "Экзамены и отчёты", from: "2023-05-27", to: "2023-06-30", activity_mult: 2, stress: 0.15}
+    - {name: "День России", from: "2023-06-10", to: "2023-06-12", activity_mult: 0.25}
+    - {name: "Летний спад", from: "2023-07-01", to: "2023-08-16", activity_mult: 0.4}
+    - {name: "Подготовка к учебному году", from: "2023-08-17", to: "2023-08-31", activity_mult: 2.4, stress: 0.1}
+    - {name: "Начало учебного года", from: "2023-09-01", to: "2023-09-14", events_mult: 1.3, activity_mult: 1.3, stress: 0.2}
+    - {name: "Конец 1 четверти", from: "2023-10-12", to: "2023-10-27", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2, stress: 0.25}
+    - {name: "Конец 2 четверти", from: "2023-12-12", to: "2023-12-29", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2, stress: 0.35}
+    - {name: "Конец 3 четверти", from: "2024-03-12", to: "2024-03-22", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
+    - {name: "Весенние проверочные работы", from: "2024-04-10", to: "2024-04-26", events_mult: 1.2, activity_mult: 1.15, journal_mult: 1.3, stress: 0.2}
+    - {name: "Конец учебного года", from: "2024-05-12", to: "2024-05-24", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2.2, stress: 0.4}
+    - {name: "Экзамены и отчёты", from: "2024-05-25", to: "2024-06-30", activity_mult: 2, stress: 0.15}
+    - {name: "День России", from: "2024-06-12", to: "2024-06-12", activity_mult: 0.25}
+    - {name: "Летний спад", from: "2024-07-01", to: "2024-08-16", activity_mult: 0.4}
+    - {name: "Подготовка к учебному году", from: "2024-08-17", to: "2024-08-31", activity_mult: 2.4, stress: 0.1}
+    - {name: "Начало учебного года", from: "2024-09-02", to: "2024-09-14", events_mult: 1.3, activity_mult: 1.3, stress: 0.2}
+    - {name: "Конец 1 четверти", from: "2024-10-12", to: "2024-10-25", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2, stress: 0.25}
+    - {name: "Конец 2 четверти", from: "2024-12-12", to: "2024-12-28", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2, stress: 0.35}
+    - {name: "Конец 3 четверти", from: "2025-03-12", to: "2025-03-21", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
+    - {name: "Весенние проверочные работы", from: "2025-04-10", to: "2025-04-26", events_mult: 1.2, activity_mult: 1.15, journal_mult: 1.3, stress: 0.2}
+    - {name: "Конец учебного года", from: "2025-05-12", to: "2025-05-23", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2.2, stress: 0.4}
+    - {name: "Экзамены и отчёты", from: "2025-05-24", to: "2025-06-30", activity_mult: 2, stress: 0.15}
+    - {name: "День России", from: "2025-06-12", to: "2025-06-15", activity_mult: 0.25}
+    - {name: "Летний спад", from: "2025-07-01", to: "2025-08-16", activity_mult: 0.4}
+    - {name: "Подготовка к учебному году", from: "2025-08-17", to: "2025-08-31", activity_mult: 2.4, stress: 0.1}
+    - {name: "Начало учебного года", from: "2025-09-01", to: "2025-09-14", events_mult: 1.3, activity_mult: 1.3, stress: 0.2}
+    - {name: "Конец 1 четверти", from: "2025-10-12", to: "2025-10-24", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2, stress: 0.25}
+    - {name: "Конец 2 четверти", from: "2025-12-12", to: "2025-12-30", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2, stress: 0.35}
+    - {name: "Конец 3 четверти", from: "2026-03-12", to: "2026-03-27", events_mult: 1.15, activity_mult: 1.25, journal_mult: 2.0, stress: 0.25}
+    - {name: "Весенние проверочные работы", from: "2026-04-10", to: "2026-04-26", events_mult: 1.2, activity_mult: 1.15, journal_mult: 1.3, stress: 0.2}
+    - {name: "Конец учебного года", from: "2026-05-12", to: "2026-05-24", events_mult: 1.35, activity_mult: 1.3, journal_mult: 2.2, stress: 0.4}
   school_shocks:                   # проверки, аккредитация, ЧП — на уровне школы
     enabled: true
+    teaching_weeks_only: true
     weekly_prob: 0.03
     duration_weeks: [1, 3]
     events_mult: 1.5
@@ -87,7 +142,7 @@ timetable:
   lesson_duration_min: 45
   first_lesson_time: "08:30"
   break_min: 10
-  rebuild_dates: ["2026-01-12"]    # перестроение шаблона расписания (2-е полугодие)
+  rebuild_dates: ["2023-09-01", "2024-01-09", "2024-09-02", "2025-01-09", "2025-09-01", "2026-01-12"]
   cancel_prob: 0.03                # отмена урока
   substitutions_per_week: 0.7      # замены за коллег (Пуассон)
 
@@ -162,6 +217,7 @@ survey:
   weekly_prob: 0.35                # только для mode: weekly
   response_rate: 0.80
   burnout_nonresponse: 0.5         # при уровне 3 вероятность ответа ниже на 50% (MNAR)
+  reset_fatigue_month: 9         # новая серия опросов с сентября
   wave_fatigue: 0.04               # падение отклика с каждой следующей волной
   duplicate_prob: 0.03             # повторное прохождение в ту же волну
   noise_sd: 0.40
@@ -177,7 +233,14 @@ absence:
   sick_weekly_prob: 0.012
   sick_burnout_mult: 3.0           # при уровне 3 вероятность больничного выше в N раз
   sick_days: [3, 14]
-  flu_seasons: [{from: "2026-01-19", to: "2026-02-22", mult: 2.0}]
+  flu_seasons:
+    - {from: "2023-01-19", to: "2023-02-22", mult: 2.0}
+    - {from: "2023-11-16", to: "2023-12-20", mult: 1.5}
+    - {from: "2024-01-19", to: "2024-02-22", mult: 2.0}
+    - {from: "2024-11-16", to: "2024-12-20", mult: 1.5}
+    - {from: "2025-01-19", to: "2025-02-22", mult: 2.0}
+    - {from: "2025-11-16", to: "2025-12-20", mult: 1.5}
+    - {from: "2026-01-19", to: "2026-02-22", mult: 2.0}
   activity_during_sick: 0.05
 
 # ---------- Найм и увольнения ----------
@@ -199,3 +262,27 @@ data_quality:
 output:
   write_truth_table: true          # _gen_teacher_truth и _gen_teacher_week_truth (НЕ для обучения)
   export_panel_csv: true
+
+# Синтетические гипотезы. Неделя 0 — первый ответ с уровнем >= 2.
+# Интервалы в календарных неделях, обе границы включены.
+behavior:
+  enabled: true
+  leads:
+    substitutions: [8, 12]
+    workload: [6, 10]
+    evening: [4, 8]
+    weekend: [4, 6]
+    clubs: [3, 6]
+    short_messages: [2, 4]
+    journal_delay: [2, 4]
+    diversity: [1, 3]
+  peak_weeks: 2          # включая неделю 0
+  fade_weeks: 3
+  club_withdrawal:
+    enabled: true
+    reduction: 0.90      # доля сокращения ожидаемого числа кружков при силе 1
+  autopilot_share: 0.40
+  loss_of_interest_share: 0.55
+  anomaly_share: 0.35
+  false_share: 0.04      # доля опрошенных без эпизода и без профиля выгорания
+  false_duration: [2, 4]
