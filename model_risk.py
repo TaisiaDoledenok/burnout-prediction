@@ -1,31 +1,49 @@
-"""Weekly Random Forest assessment for the synthetic dashboard."""
+"""Weekly rank-averaged RF+SVM assessment with isotonic calibration."""
 
 from datetime import date, timedelta
 
+import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
-from sklearn.pipeline import make_pipeline
+from sklearn.isotonic import IsotonicRegression
+from sklearn.model_selection import GroupKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
-MODEL_VERSION = "rf-strict-v1"
+MODEL_VERSION = "ranksvm-iso-v1"
 RISK_THRESHOLD = 0.5
 MIN_PRIOR_WEEKS = 6
 RAW = [
-    "event_hours", "activity_hours", "act_avg_participants_per_hour", "act_msg_cnt",
+    "event_hours",
+    "activity_hours",
+    "act_avg_participants_per_hour",
+    "act_msg_cnt",
     "act_msg_char_cnt",
 ]
 BEHAVIOR = [*RAW, "chars_per_msg"]
 FEATURES = [
     *BEHAVIOR,
     *(f"{field}_{suffix}" for field in BEHAVIOR for suffix in ("r4", "r12", "rel", "d4", "lag1")),
-    "prev_level", "past_level_mean", "past_level_max", "n_past_surveys", "has_prior",
-    "week_of_year", "month", "prior_weeks",
+    "prev_level",
+    "past_level_mean",
+    "past_level_max",
+    "n_past_surveys",
+    "has_prior",
+    "week_of_year",
+    "month",
+    "prior_weeks",
 ]
 
 
 def add_features(panel):
+    # same feature engineering as the original rf model
     frame = panel.sort_values(["user_id", "week_dt"]).copy()
-    frame["chars_per_msg"] = frame["act_msg_char_cnt"] / frame["act_msg_cnt"].replace(0, float("nan"))
+    frame["chars_per_msg"] = frame["act_msg_char_cnt"] / frame["act_msg_cnt"].replace(
+        0, float("nan")
+    )
     by_teacher = frame.groupby("user_id", sort=False)
     for field in BEHAVIOR:
         series = by_teacher[field]
@@ -39,7 +57,9 @@ def add_features(panel):
 
     levels = by_teacher["burnout_level"]
     frame["prev_level"] = levels.transform(lambda s: s.ffill().shift(1))
-    frame["past_level_mean"] = levels.transform(lambda s: s.shift(1).rolling(12, min_periods=1).mean())
+    frame["past_level_mean"] = levels.transform(
+        lambda s: s.shift(1).rolling(12, min_periods=1).mean()
+    )
     frame["past_level_max"] = levels.transform(lambda s: s.shift(1).expanding().max())
     frame["n_past_surveys"] = levels.transform(lambda s: s.notna().cumsum().shift(1, fill_value=0))
     frame["has_prior"] = frame["n_past_surveys"].gt(0).astype(int)
@@ -49,8 +69,43 @@ def add_features(panel):
     return frame
 
 
+def make_rf():
+    # random forest with tuned params
+    return Pipeline(
+        [
+            ("imp", SimpleImputer(strategy="median", keep_empty_features=True)),
+            (
+                "rf",
+                RandomForestClassifier(
+                    n_estimators=221,
+                    max_depth=12,
+                    max_features=0.5,
+                    min_samples_leaf=25,
+                    min_samples_split=2,
+                    class_weight="balanced_subsample",
+                    random_state=42,
+                ),
+            ),
+        ]
+    )
+
+
+def make_svm():
+    # svm with tuned params and scaling
+    return Pipeline(
+        [
+            ("imp", SimpleImputer(strategy="median", keep_empty_features=True)),
+            ("sc", StandardScaler()),
+            (
+                "svm",
+                SVC(C=1.0, gamma=0.001, probability=True, class_weight="balanced", random_state=42),
+            ),
+        ]
+    )
+
+
 def summarize_risk(connection, report_date, *, risk_scores=None):
-    """Fit on earlier weeks and assess the latest Monday–Sunday interval through report_date."""
+    """Fit on earlier weeks and assess the latest Monday-Sunday interval through report_date."""
     cutoff = date.fromisoformat(report_date)
     week_end = cutoff - timedelta(days=(cutoff.weekday() + 1) % 7)
     week_start = week_end - timedelta(days=6)
@@ -98,6 +153,7 @@ def summarize_risk(connection, report_date, *, risk_scores=None):
     current = frame[frame["week_dt"].eq(week)]
     eligible = current[current["prior_weeks"].ge(MIN_PRIOR_WEEKS)]
     training = frame[frame["burnout_level"].notna() & frame["prior_weeks"].ge(MIN_PRIOR_WEEKS)]
+    # same target as the original rf model: burned out = level 2 or higher
     target = training["burnout_level"].ge(2)
     summary = {
         "model_version": MODEL_VERSION,
@@ -113,15 +169,37 @@ def summarize_risk(connection, report_date, *, risk_scores=None):
     if target.nunique() < 2:
         return {**summary, "status": "insufficient_labels"}
 
-    model = make_pipeline(
-        SimpleImputer(strategy="median", keep_empty_features=True),
-        RandomForestClassifier(
-            n_estimators=221, max_depth=12, max_features=0.5, min_samples_leaf=25,
-            min_samples_split=2, class_weight="balanced_subsample", random_state=42,
-        ),
-    )
-    model.fit(training[FEATURES].astype(float), target)
-    probabilities = model.predict_proba(eligible[FEATURES].astype(float))[:, 1]
+    X_train = training[FEATURES].astype(float)
+    y_train = target.values
+    X_test = eligible[FEATURES].astype(float)
+
+    # honest out-of-fold predictions on training for calibration (by user, no leakage)
+    groups = training["user_id"].values
+    oof_rf = np.zeros(len(X_train))
+    oof_svm = np.zeros(len(X_train))
+    n_splits = min(5, len(np.unique(groups)))
+    for tr_idx, te_idx in GroupKFold(n_splits=n_splits).split(X_train, y_train, groups):
+        m = make_rf().fit(X_train.iloc[tr_idx], y_train[tr_idx])
+        oof_rf[te_idx] = m.predict_proba(X_train.iloc[te_idx])[:, 1]
+        m = make_svm().fit(X_train.iloc[tr_idx], y_train[tr_idx])
+        oof_svm[te_idx] = m.predict_proba(X_train.iloc[te_idx])[:, 1]
+
+    # rank-average oof and fit isotonic calibration on it
+    oof_rank = (rankdata(oof_rf) / len(oof_rf) + rankdata(oof_svm) / len(oof_svm)) / 2
+    iso = IsotonicRegression(out_of_bounds="clip")
+    iso.fit(oof_rank, y_train)
+
+    # fit final rf and svm on all training data
+    rf_final = make_rf().fit(X_train, y_train)
+    svm_final = make_svm().fit(X_train, y_train)
+
+    # predict on test, rank-average against training oof distribution, then calibrate
+    p_rf = rf_final.predict_proba(X_test)[:, 1]
+    p_svm = svm_final.predict_proba(X_test)[:, 1]
+    rf_ranks = np.searchsorted(np.sort(oof_rf), p_rf) / len(oof_rf)
+    svm_ranks = np.searchsorted(np.sort(oof_svm), p_svm) / len(oof_svm)
+    probabilities = iso.predict((rf_ranks + svm_ranks) / 2)
+
     flagged = probabilities >= RISK_THRESHOLD
     if risk_scores is not None:
         ids = map(int, eligible["user_id"])

@@ -32,3 +32,4 @@ burnout/
 *.pages
 .gitignore
 data/*
+teacher_burnout_synth/*
